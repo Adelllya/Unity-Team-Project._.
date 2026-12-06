@@ -22,6 +22,27 @@ namespace SunfallHaven.UI
 #endif
         }
 
+        /// <summary>-1 / +1 when the player asks for the previous / next tab (Q/E, PgUp/PgDn, LB/RB), else 0.</summary>
+        public static int TabStepThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            Keyboard keyboard = Keyboard.current;
+            Gamepad gamepad = Gamepad.current;
+            bool previous = keyboard != null && (keyboard.qKey.wasPressedThisFrame || keyboard.pageUpKey.wasPressedThisFrame);
+            bool next = keyboard != null && (keyboard.eKey.wasPressedThisFrame || keyboard.pageDownKey.wasPressedThisFrame);
+            if (gamepad != null)
+            {
+                previous |= gamepad.leftShoulder.wasPressedThisFrame;
+                next |= gamepad.rightShoulder.wasPressedThisFrame;
+            }
+#else
+            bool previous = Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.PageUp) || Input.GetKeyDown(KeyCode.JoystickButton4);
+            bool next = Input.GetKeyDown(KeyCode.E) || Input.GetKeyDown(KeyCode.PageDown) || Input.GetKeyDown(KeyCode.JoystickButton5);
+#endif
+            if (previous == next) return 0;
+            return previous ? -1 : 1;
+        }
+
         /// <summary>Pointer position normalised to -1..1 (0 = screen centre).</summary>
         public static Vector2 NormalizedPointer()
         {
@@ -40,4 +61,3 @@ namespace SunfallHaven.UI
         }
     }
 }
-
