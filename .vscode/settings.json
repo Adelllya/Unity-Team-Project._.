@@ -67,5 +67,5 @@
         "*.sln": "*.csproj",
         "*.slnx": "*.csproj"
     },
-    "dotnet.defaultSolution": "UnityF_temporarily.slnx"
+    "dotnet.defaultSolution": "Unity-Team-Project._..slnx"
 }
