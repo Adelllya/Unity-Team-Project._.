@@ -1,0 +1,221 @@
+using System;
+using SunfallHaven.Player;
+using SunfallHaven.Saving;
+using UnityEngine;
+
+namespace SunfallHaven.Respawn
+{
+    /// <summary>
+    /// Tracks the latest safe checkpoint and instantly respawns the Player on Hazard contact or falling out of bounds.
+    /// Also supports snapping to a named spawn point (e.g. JungleStart, Lighthouse_StartPoint) on scene start.
+    /// </summary>
+    [RequireComponent(typeof(CharacterController))]
+    public class PlayerRespawn : MonoBehaviour
+    {
+        [Header("Spawn & Safety")]
+        [Tooltip("Optional fallback spawn point GameObject name in this scene (e.g. JungleStart or Lighthouse_StartPoint)")]
+        [SerializeField] private string defaultSpawnPointName = "";
+        [SerializeField] private bool allowHazardDeath = true;
+        [SerializeField] private float fallThresholdY = -15f;
+        [SerializeField] private float respawnCooldown = 0.35f;
+        [SerializeField] private LayerMask hazardLayers = ~0;
+
+        [Header("Debug UI")]
+        [SerializeField] private bool showDebugRespawnBanner = true;
+
+        public static event Action OnAnyPlayerRespawned;
+        public static event Action OnAnyRespawnBannerRequested;
+
+        public event Action<Vector3> OnCheckpointUpdated;
+        public event Action OnPlayerRespawned;
+
+        public void SetDebugBannerEnabled(bool enabled)
+        {
+            showDebugRespawnBanner = enabled;
+        }
+
+        private CharacterController controller;
+        private PlayerController playerController;
+        private Vector3 checkpointPosition;
+        private Quaternion checkpointRotation;
+        private float lastRespawnTime = -10f;
+        private float respawnBannerTimer;
+        private GUIStyle bannerStyle;
+        private readonly Collider[] overlapBuffer = new Collider[16];
+
+        private void Awake()
+        {
+            controller = GetComponent<CharacterController>();
+            playerController = GetComponent<PlayerController>();
+        }
+
+        private void Start()
+        {
+            string spawnName = GameSaveSystem.ConsumePendingSpawnPoint();
+            if (string.IsNullOrWhiteSpace(spawnName))
+            {
+                spawnName = defaultSpawnPointName;
+            }
+
+            if (!string.IsNullOrWhiteSpace(spawnName))
+            {
+                GameObject spawnObj = GameObject.Find(spawnName.Trim());
+                if (spawnObj != null)
+                {
+                    Quaternion uprightRot = Quaternion.Euler(0f, spawnObj.transform.eulerAngles.y, 0f);
+                    controller.enabled = false;
+                    transform.SetPositionAndRotation(spawnObj.transform.position, uprightRot);
+                    Physics.SyncTransforms();
+                    controller.enabled = true;
+                }
+            }
+
+            checkpointPosition = transform.position;
+            checkpointRotation = transform.rotation;
+        }
+
+        private void Update()
+        {
+            if (respawnBannerTimer > 0f)
+            {
+                respawnBannerTimer -= Time.deltaTime;
+            }
+
+            if (Time.time - lastRespawnTime < respawnCooldown)
+            {
+                return;
+            }
+
+            if (transform.position.y < fallThresholdY)
+            {
+                Respawn(showBanner: allowHazardDeath);
+                return;
+            }
+
+            if (allowHazardDeath && IsTouchingHazard())
+            {
+                Respawn(showBanner: true);
+            }
+        }
+
+        public void SetCheckpoint(Vector3 position, Quaternion rotation)
+        {
+            checkpointPosition = position;
+            checkpointRotation = rotation;
+            Debug.Log($"[Checkpoint] Saved at {position}");
+            OnCheckpointUpdated?.Invoke(position);
+        }
+
+        public void Respawn()
+        {
+            Respawn(showBanner: allowHazardDeath);
+        }
+
+        private void Respawn(bool showBanner)
+        {
+            if (Time.time - lastRespawnTime < respawnCooldown)
+            {
+                return;
+            }
+
+            lastRespawnTime = Time.time;
+
+            controller.enabled = false;
+            transform.SetPositionAndRotation(checkpointPosition, checkpointRotation);
+            Physics.SyncTransforms();
+            controller.enabled = true;
+
+            if (playerController != null)
+            {
+                playerController.ResetVelocity();
+            }
+
+            if (showBanner)
+            {
+                if (OnAnyRespawnBannerRequested != null)
+                {
+                    OnAnyRespawnBannerRequested.Invoke();
+                }
+                else
+                {
+                    respawnBannerTimer = 1.5f;
+                }
+            }
+
+            Debug.Log($"[Respawn] Player returned to {checkpointPosition}");
+            OnPlayerRespawned?.Invoke();
+            OnAnyPlayerRespawned?.Invoke();
+        }
+
+        private bool IsTouchingHazard()
+        {
+            float radius = controller != null ? controller.radius : 0.35f;
+            float height = controller != null ? controller.height : 1.8f;
+            Vector3 center = transform.position + (controller != null ? controller.center : new Vector3(0f, 0.9f, 0f));
+
+            float halfSegment = Mathf.Max(0f, (height * 0.5f) - radius);
+            Vector3 bottom = center - Vector3.up * halfSegment;
+            Vector3 top = center + Vector3.up * halfSegment;
+
+            int hitCount = Physics.OverlapCapsuleNonAlloc(
+                bottom,
+                top,
+                radius + 0.05f,
+                overlapBuffer,
+                hazardLayers,
+                QueryTriggerInteraction.Collide
+            );
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider col = overlapBuffer[i];
+                if (col == null || col.transform == transform || col.transform.IsChildOf(transform))
+                {
+                    continue;
+                }
+
+                if (col.CompareTag("Hazard") || col.GetComponentInParent<HazardZone>() != null)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void OnControllerColliderHit(ControllerColliderHit hit)
+        {
+            if (!allowHazardDeath)
+            {
+                return;
+            }
+
+            if (hit.collider.CompareTag("Hazard") || hit.collider.GetComponentInParent<HazardZone>() != null)
+            {
+                Respawn();
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (!showDebugRespawnBanner || respawnBannerTimer <= 0f)
+            {
+                return;
+            }
+
+            if (bannerStyle == null)
+            {
+                bannerStyle = new GUIStyle(GUI.skin.box)
+                {
+                    fontSize = 24,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter
+                };
+                bannerStyle.normal.textColor = new Color(1f, 0.45f, 0.45f);
+            }
+
+            Rect rect = new Rect((Screen.width - 240f) * 0.5f, 40f, 240f, 46f);
+            GUI.Box(rect, "RESPAWN!", bannerStyle);
+        }
+    }
+}

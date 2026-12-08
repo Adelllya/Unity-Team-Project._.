@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SunfallHaven.Saving;
 using UnityEngine;
 using UnityEngine.Audio;
 
@@ -104,6 +105,7 @@ namespace SunfallHaven.Core
         {
             if (!dirty || current == null) return;
             PlayerPrefs.SetString(SettingsKey, JsonUtility.ToJson(current));
+            SyncToGameSaveSystem();
             PlayerPrefs.Save();
             dirty = false;
         }
@@ -111,9 +113,16 @@ namespace SunfallHaven.Core
         public static void ResetToDefaults()
         {
             current = new GameSettings();
+            SyncToGameSaveSystem();
             MarkChanged();
             ApplyAudio();
             ApplyGraphics();
+        }
+
+        private static void SyncToGameSaveSystem()
+        {
+            if (current == null) return;
+            GameSaveSystem.SaveSettings(current.masterVolume, 0.15f * current.mouseSensitivity);
         }
 
         private static void MarkChanged()
@@ -126,13 +135,14 @@ namespace SunfallHaven.Core
 
         #region Setters (called by UI)
 
-        public static void SetMasterVolume(float value) { Current.masterVolume = Mathf.Clamp01(value); ApplyAudio(); MarkChanged(); }
+        public static void SetMasterVolume(float value) { Current.masterVolume = Mathf.Clamp01(value); ApplyAudio(); SyncToGameSaveSystem(); MarkChanged(); }
         public static void SetMusicVolume(float value) { Current.musicVolume = Mathf.Clamp01(value); ApplyAudio(); MarkChanged(); }
         public static void SetSfxVolume(float value) { Current.sfxVolume = Mathf.Clamp01(value); ApplyAudio(); MarkChanged(); }
 
         public static void SetMouseSensitivity(float value)
         {
             Current.mouseSensitivity = Mathf.Clamp(value, MinSensitivity, MaxSensitivity);
+            SyncToGameSaveSystem();
             MarkChanged();
         }
 

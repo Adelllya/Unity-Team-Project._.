@@ -68,6 +68,13 @@ namespace SunfallHaven.UI
         public void Hide() => Play(false);
         public void Toggle() => Play(!IsVisible);
 
+        public void SetRestAnchoredPosition(Vector2 position)
+        {
+            Initialize();
+            restPosition = position;
+            motionTarget.anchoredPosition = IsVisible ? restPosition : restPosition + slideOffset;
+        }
+
         public void SetVisibleImmediate(bool visible)
         {
             Initialize();

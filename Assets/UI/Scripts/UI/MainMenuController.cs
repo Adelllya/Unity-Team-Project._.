@@ -1,9 +1,13 @@
 using SunfallHaven.Core;
+using SunfallHaven.Saving;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Audio;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem.UI;
+#endif
 
 namespace SunfallHaven.UI
 {
@@ -46,6 +50,8 @@ namespace SunfallHaven.UI
 
         private void Awake()
         {
+            EnsureEventSystem();
+            EnsureBackgroundPhoto();
             AddListener(continueButton, OnContinue);
             AddListener(newGameButton, OnNewGame);
             AddListener(playButton, OnPlay);
@@ -56,9 +62,70 @@ namespace SunfallHaven.UI
             AddListener(creditsCloseButton, CloseCredits);
         }
 
+        private static void EnsureEventSystem()
+        {
+            if (FindFirstObjectByType<EventSystem>() != null) return;
+#if ENABLE_INPUT_SYSTEM
+            new GameObject("EventSystem", typeof(EventSystem), typeof(InputSystemUIInputModule));
+#else
+            new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+#endif
+        }
+
+        private void EnsureBackgroundPhoto()
+        {
+            var artwork = SunfallArtwork.Current != null ? SunfallArtwork.Current : Resources.Load<SunfallArtwork>("SunfallArtwork");
+            Texture2D photo = artwork != null ? artwork.Get("Island") : null;
+            if (photo == null) photo = Resources.Load<Texture2D>("SunfallUI/Island");
+            if (photo == null)
+            {
+                Debug.LogWarning("[Sunfall] Could not load Island background texture from SunfallArtwork or Resources/SunfallUI/Island.");
+                return;
+            }
+
+            Transform existing = transform.Find("BackgroundPhoto");
+            if (existing != null)
+            {
+                var existingRaw = existing.GetComponentInChildren<RawImage>(true);
+                if (existingRaw != null && existingRaw.texture != null) return;
+                Destroy(existing.gameObject);
+            }
+
+            // Parent wrapper fills the entire Canvas; child Artwork uses AspectRatioFitter added AFTER parenting.
+            var slot = new GameObject("BackgroundPhoto", typeof(RectTransform));
+            slot.layer = gameObject.layer;
+            var slotRect = (RectTransform)slot.transform;
+            slotRect.SetParent(transform, false);
+            slotRect.SetAsFirstSibling();
+            slotRect.anchorMin = Vector2.zero;
+            slotRect.anchorMax = Vector2.one;
+            slotRect.offsetMin = slotRect.offsetMax = Vector2.zero;
+            slotRect.localScale = Vector3.one;
+
+            var art = new GameObject("Artwork", typeof(RectTransform), typeof(RawImage));
+            art.layer = gameObject.layer;
+            var artRect = (RectTransform)art.transform;
+            artRect.SetParent(slotRect, false);
+            artRect.anchorMin = Vector2.zero;
+            artRect.anchorMax = Vector2.one;
+            artRect.offsetMin = artRect.offsetMax = Vector2.zero;
+            artRect.localScale = Vector3.one;
+
+            var raw = art.GetComponent<RawImage>();
+            raw.texture = photo;
+            raw.color = Color.white;
+            raw.raycastTarget = false;
+
+            var fitter = art.AddComponent<AspectRatioFitter>();
+            fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            fitter.aspectRatio = photo.height > 0 ? photo.width / (float)photo.height : 16f / 9f;
+        }
+
         private void Start()
         {
             Time.timeScale = 1f;
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
             if (audioMixer != null) SettingsManager.BindMixer(audioMixer);
             if (creditsButton != null) creditsButton.gameObject.SetActive(showCreditsButton);
 
@@ -88,28 +155,48 @@ namespace SunfallHaven.UI
         /// <summary>Shows CONTINUE + NEW GAME when a save exists, otherwise PLAY.</summary>
         public void RefreshPlayFlow()
         {
+            bool hasGameSave = GameSaveSystem.HasSavedProgress();
             SaveData save = SaveSystemManager.Load();
-            bool hasSave = save != null;
+            bool hasSave = hasGameSave || save != null;
 
             SetActive(continueButton, hasSave);
             SetActive(newGameButton, hasSave);
             SetActive(playButton, !hasSave);
 
-            if (continueBadge != null) continueBadge.text = hasSave ? SaveSystemManager.GetSummary(save) : string.Empty;
+            if (continueBadge != null) continueBadge.text = hasSave ? GetProgressSummary(hasGameSave, save) : string.Empty;
 
             Button primary = hasSave ? continueButton : playButton;
             if (mainPanel != null && primary != null) mainPanel.FirstSelected = primary.gameObject;
+        }
+
+        private string GetProgressSummary(bool hasGameSave, SaveData legacySave)
+        {
+            if (hasGameSave)
+            {
+                string lastScene = GameSaveSystem.LoadLastScene(newGameScene);
+                string zone = lastScene == "Jungle_Work" ? "Whispering Jungle" : lastScene;
+                int items = GameSaveSystem.LoadItems().Count;
+                return items > 0 ? $"{zone}  ·  {items} {(items == 1 ? "item" : "items")}" : zone;
+            }
+            return legacySave != null ? SaveSystemManager.GetSummary(legacySave) : string.Empty;
         }
 
         #region Button handlers
 
         private void OnPlay()
         {
+            GameSaveSystem.ClearAllSaves();
+            SaveSystemManager.DeleteSave();
             StartGame(newGameScene);
         }
 
         private void OnContinue()
         {
+            if (GameSaveSystem.HasSavedProgress())
+            {
+                StartGame(GameSaveSystem.LoadLastScene(newGameScene));
+                return;
+            }
             SaveData save = SaveSystemManager.Load();
             string scene = save != null && !string.IsNullOrEmpty(save.sceneName) ? save.sceneName : newGameScene;
             StartGame(scene);
@@ -119,14 +206,15 @@ namespace SunfallHaven.UI
         {
             if (confirmationModal == null)
             {
+                GameSaveSystem.ClearAllSaves();
                 SaveSystemManager.DeleteSave();
                 StartGame(newGameScene);
                 return;
             }
 
-            SaveData save = SaveSystemManager.Load();
-            string progress = save != null
-                ? $"\n<size=80%><color=#FFD166>{SaveSystemManager.GetBiomeDisplayName(save.biome)}  ·  {SaveSystemManager.GetItemsDisplay(save.items)}</color></size>"
+            string summary = GetProgressSummary(GameSaveSystem.HasSavedProgress(), SaveSystemManager.Load());
+            string progress = !string.IsNullOrEmpty(summary)
+                ? $"\n<size=80%><color=#FFD166>{summary}</color></size>"
                 : string.Empty;
 
             confirmationModal.Open(
@@ -135,6 +223,7 @@ namespace SunfallHaven.UI
                 "Start Fresh",
                 () =>
                 {
+                    GameSaveSystem.ClearAllSaves();
                     SaveSystemManager.DeleteSave();
                     StartGame(newGameScene);
                 });
